@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 (2026-11-28)
+
+- The keys and the version moved from the top line to a bar at the
+  bottom, as in the other Fe2O3 apps.
+
 ## 0.2.1 (2026-11-28)
 
 - PgUp, PgDn, Home and End move in the list.

@@ -439,6 +439,8 @@ struct App {
     days: i64,
     top: Pane,
     list: Pane,
+    /// The keys and the version, at the bottom like the other Fe2O3 apps.
+    foot: Pane,
     graph: Pane,
     graph_sig: String,
     rx: Receiver<Msg>,
@@ -477,6 +479,7 @@ impl App {
             days: 1,
             top: blank(),
             list: blank(),
+            foot: blank(),
             graph: blank(),
             graph_sig: String::new(),
             rx,
@@ -500,8 +503,9 @@ impl App {
             p
         };
         self.top = mk(1, 1, cols, 1, HEAD_BG);
-        self.list = mk(1, 2, lw, rows.saturating_sub(1), PANEL_BG);
-        self.graph = mk(lw + 2, 2, cols.saturating_sub(lw + 1), rows.saturating_sub(1), PANEL_BG);
+        self.list = mk(1, 2, lw, rows.saturating_sub(2), PANEL_BG);
+        self.graph = mk(lw + 2, 2, cols.saturating_sub(lw + 1), rows.saturating_sub(2), PANEL_BG);
+        self.foot = mk(1, rows, cols, 1, HEAD_BG);
         self.graph_sig.clear();
         Crust::clear_screen();
     }
@@ -687,9 +691,9 @@ impl App {
             last => format!("updated {}", ago(now() - last)),
         };
         parts.push(style::fg(&note, DIM));
-        parts.push(style::fg("j/k move  Enter fold  t 24 h or 7 days  q quit", DIM));
-        self.top.set_text(&crust::with_version(&parts.join("    "), self.top.w as usize, "lookout", env!("CARGO_PKG_VERSION")));
-        self.top.refresh();
+        self.top.say(&parts.join("    "));
+        let keys = " j/k:Move  PgUp/PgDn/Home/End:Jump  Enter/←/→:Fold  t:24h/7d  q:Quit";
+        self.foot.say(&crust::with_version(&style::fg(keys, DIM), self.foot.w as usize, "lookout", env!("CARGO_PKG_VERSION")));
     }
 
     fn render_list(&mut self) {
