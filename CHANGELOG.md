@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.9 (2026-11-28)
+
+- Any check named after an app is gold, not only a process check: a
+  web page or certificate check counts too, and a name that ends in
+  `-tls` counts for the app before it. The check matches the apps of
+  the server it is listed under, even when another server runs it.
+
 ## 0.2.8 (2026-11-28)
 
 - A process check that watches one of your apps has its name in the

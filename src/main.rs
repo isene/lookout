@@ -737,8 +737,12 @@ impl App {
 
     /// Whether host `h` runs an app called `name`, so a process check of
     /// it gets the app's colour.
-    fn is_app(&self, h: usize, name: &str) -> bool {
-        self.groups.iter().flat_map(|g| &g.kids).any(|r| matches!(r, Row::Unit(uh, n, .., ("app", _)) if *uh == h && n == name))
+    /// A check named after an app of its server, such as "shop" or "shop-tls".
+    fn is_app(&self, check: &Row, name: &str) -> bool {
+        let name = name.strip_suffix("-tls").unwrap_or(name);
+        let place = self.places.iter().find(|p| p.checks.contains(check));
+        place.into_iter().flat_map(|p| &p.lists).flat_map(|&g| &self.groups[g].kids)
+            .any(|r| matches!(r, Row::Unit(_, n, .., ("app", _)) if n == name))
     }
 
     /// A check's or service's state; unknown while its host gives no answer.
@@ -812,7 +816,7 @@ impl App {
                         Some(run) if !run.why.is_empty() => run.why.clone(),
                         Some(run) => run.value.map(|v| unit(kind, v)).unwrap_or("running".into()),
                     };
-                    let nc = (kind == "proc" && self.is_app(*h, name)).then_some(APP_COLOR);
+                    let nc = self.is_app(row, name).then_some(APP_COLOR);
                     leaf(state, name, nc, 14, 3, &text, w)
                 }
                 Row::Unit(_, name, st, desc, (_, c)) => {
@@ -1127,7 +1131,7 @@ mod tests {
     #[test]
     fn a_heading_and_a_host_of_the_same_name_are_one_server() {
         let mut app = App::new(Vec::new());
-        let checks = parse_list("## ⌂ Web\nproc a x\n## ♜ Game\nurl site https://x/ ok\n## ✿ Shop\nurl s https://y/ ok\n");
+        let checks = parse_list("## ⌂ Web\nproc a x\n## ♜ Game\nurl spare https://x/ ok\ncert spare-tls x 14\n## ✿ Shop\nurl s https://y/ ok\n");
         app.hosts.push(Host { name: "web".into(), items: checks, last: 0, gone: None });
         let units = parse_list("@@ Own\nspare.service\n@@ Services\nspare.service loaded active running spare\n");
         app.hosts.push(Host { name: "game".into(), items: units, last: 0, gone: None });
@@ -1135,9 +1139,11 @@ mod tests {
         let titles: Vec<&str> = app.places.iter().map(|p| p.title.as_str()).collect();
         assert_eq!(titles, ["⌂ Web", "♜ Game", "✿ Shop"]);
         let game = &app.places[1];
-        assert_eq!((game.host, game.checks.len(), game.lists.len()), (Some(1), 1, 1));
+        assert_eq!((game.host, game.checks.len(), game.lists.len()), (Some(1), 2, 1));
         assert_eq!(app.places[2].host, None);
-        assert!(app.is_app(1, "spare") && !app.is_app(0, "spare"));
+        let check = |k: &str, n: &str| Row::Check(0, k.into(), n.into());
+        assert!(app.is_app(&check("url", "spare"), "spare") && app.is_app(&check("cert", "spare-tls"), "spare-tls"));
+        assert!(!app.is_app(&check("proc", "a"), "a"));
     }
 
     #[test]
