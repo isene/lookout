@@ -4,7 +4,7 @@
 
 **Your servers at a glance: every check as a status and a graph. Written in Rust.**
 
-![Version](https://img.shields.io/badge/version-0.2.2-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
+![Version](https://img.shields.io/badge/version-0.2.3-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
 
 Server checks as statuses and graphs, in the terminal. Part of the
 [Fe2O3](https://github.com/isene/fe2o3) suite, built on
@@ -37,7 +37,8 @@ host  web     me@203.0.113.5
 host  laptop  local
 ```
 
-The target `local` reads this machine's own checks, without ssh.
+The target `local` reads this machine's own checks, without ssh. A
+server with no `~/.checkup` shows only its services.
 
 lookout opens one ssh connection per server while it runs. It reads the
 server's `~/.checkup` and its list of services once, and follows its

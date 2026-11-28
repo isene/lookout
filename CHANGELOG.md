@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3 (2026-11-28)
+
+- A server with no checks, only services, works: the top line no longer
+  says "connecting" for it, and its connection sleeps instead of
+  running `tail -F` on a missing log (GNU tail looks for it each second).
+
 ## 0.2.2 (2026-11-28)
 
 - The keys and the version moved from the top line to a bar at the

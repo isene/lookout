@@ -349,7 +349,8 @@ fn reader(target: &str, cmd: &str) -> Command {
 /// then follows its log. Docker is asked only when it runs, so the list
 /// never starts it. Ubuntu's own `tail` (uutils) wakes about once a
 /// second while it waits; GNU tail, called `gnutail` there, sleeps until
-/// the file changes.
+/// the file changes. A server with no log (no checks, only services)
+/// gets a plain sleep, since tail -F looks for a missing file each second.
 fn follow_cmd() -> String {
     let units = "list-units --type=service --state=running,failed --no-legend --plain 2>/dev/null";
     format!(
@@ -359,6 +360,7 @@ fn follow_cmd() -> String {
          echo '@@ Containers'; systemctl is-active -q docker 2>/dev/null && \
          docker ps -a --format '{{{{.Names}}}} - - {{{{.State}}}} {{{{.Image}}}}, {{{{.Status}}}}' 2>/dev/null; \
          echo {SEP}; \
+         [ -e .checkup.log ] || exec sleep 2147483647; \
          exec $(command -v gnutail || echo tail) -n {KEEP} -F .checkup.log 2>/dev/null"
     )
 }
@@ -685,10 +687,16 @@ impl App {
                 parts.extend(mine.into_iter().map(|gi| self.group_label(gi)));
             }
         }
-        let note = match self.hosts.iter().map(|h| h.last).min().unwrap_or(0) {
-            0 if self.hosts.iter().any(|h| h.gone.is_none()) => "connecting".to_string(),
-            0 => String::new(),
-            last => format!("updated {}", ago(now() - last)),
+        // A host with only services never sends a run, so it has no say.
+        let checked = self.hosts.iter().filter(|h| h.items.iter().any(|it| matches!(it, Item::Check(..))));
+        let note = if self.hosts.iter().any(|h| h.items.is_empty() && h.gone.is_none()) {
+            "connecting".to_string()
+        } else {
+            match checked.map(|h| h.last).min() {
+                Some(0) => "connecting".to_string(),
+                Some(last) => format!("updated {}", ago(now() - last)),
+                None => String::new(),
+            }
         };
         parts.push(style::fg(&note, DIM));
         self.top.say(&parts.join("    "));
@@ -915,22 +923,31 @@ mod tests {
     }
 
     #[test]
-    fn follow_prefers_gnu_tail() {
+    fn follow_prefers_gnu_tail_and_sleeps_where_there_is_no_log() {
         let d = std::env::temp_dir().join(format!("lookout-test-{}", std::process::id()));
         std::fs::create_dir_all(d.join("bin")).unwrap();
         std::fs::write(d.join(".checkup"), "").unwrap();
-        let stub = d.join("bin/gnutail");
-        std::fs::write(&stub, "#!/bin/sh\necho gnutail\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = Command::new("sh")
-            .args(["-c", &follow_cmd()])
-            .current_dir(&d)
-            .env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
-            .output()
-            .unwrap();
+        for stub in ["gnutail", "sleep"] {
+            let f = d.join("bin").join(stub);
+            std::fs::write(&f, format!("#!/bin/sh\necho {stub}\n")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let run = || {
+            let out = Command::new("sh")
+                .args(["-c", &follow_cmd()])
+                .current_dir(&d)
+                .env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let without = run();
+        std::fs::write(d.join(".checkup.log"), "").unwrap();
+        let with = run();
         std::fs::remove_dir_all(&d).unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).ends_with("gnutail\n"));
+        assert!(without.ends_with("sleep\n"));
+        assert!(with.ends_with("gnutail\n"));
     }
 
     #[test]
