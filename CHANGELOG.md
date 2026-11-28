@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8 (2026-11-28)
+
+- A process check that watches one of your apps has its name in the
+  app's bold gold too, so the same program has the same colour in both
+  places.
+
 ## 0.2.7 (2026-11-28)
 
 - Each service's name has the colour of its kind: your apps in bold

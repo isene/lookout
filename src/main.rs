@@ -735,6 +735,12 @@ impl App {
         check_state(self.runs.get(&(host, name.to_string())))
     }
 
+    /// Whether host `h` runs an app called `name`, so a process check of
+    /// it gets the app's colour.
+    fn is_app(&self, h: usize, name: &str) -> bool {
+        self.groups.iter().flat_map(|g| &g.kids).any(|r| matches!(r, Row::Unit(uh, n, .., ("app", _)) if *uh == h && n == name))
+    }
+
     /// A check's or service's state; unknown while its host gives no answer.
     fn kid_state(&self, r: &Row) -> State {
         match r {
@@ -806,7 +812,8 @@ impl App {
                         Some(run) if !run.why.is_empty() => run.why.clone(),
                         Some(run) => run.value.map(|v| unit(kind, v)).unwrap_or("running".into()),
                     };
-                    leaf(state, name, None, 14, 3, &text, w)
+                    let nc = (kind == "proc" && self.is_app(*h, name)).then_some(APP_COLOR);
+                    leaf(state, name, nc, 14, 3, &text, w)
                 }
                 Row::Unit(_, name, st, desc, (_, c)) => {
                     let state = unit_state(st);
@@ -1122,7 +1129,7 @@ mod tests {
         let mut app = App::new(Vec::new());
         let checks = parse_list("## ⌂ Web\nproc a x\n## ♜ Game\nurl site https://x/ ok\n## ✿ Shop\nurl s https://y/ ok\n");
         app.hosts.push(Host { name: "web".into(), items: checks, last: 0, gone: None });
-        let units = parse_list("@@ Services\nspare.service loaded active running spare\n");
+        let units = parse_list("@@ Own\nspare.service\n@@ Services\nspare.service loaded active running spare\n");
         app.hosts.push(Host { name: "game".into(), items: units, last: 0, gone: None });
         app.rebuild_rows();
         let titles: Vec<&str> = app.places.iter().map(|p| p.title.as_str()).collect();
@@ -1130,6 +1137,7 @@ mod tests {
         let game = &app.places[1];
         assert_eq!((game.host, game.checks.len(), game.lists.len()), (Some(1), 1, 1));
         assert_eq!(app.places[2].host, None);
+        assert!(app.is_app(1, "spare") && !app.is_app(0, "spare"));
     }
 
     #[test]
