@@ -61,6 +61,8 @@ enum Item {
     Head(String),
     /// kind, name
     Check(String, String),
+    /// A list of services: Services, User services or Containers.
+    List(String),
     /// name, state (running, failed, exited), description
     Unit(String, String, String),
 }
@@ -81,25 +83,29 @@ struct Host {
     gone: Option<String>,
 }
 
-/// A branch under a host: a "## " heading of ~/.checkup and the checks
-/// under it, or a list of services. Checks above the first heading go
-/// under the host's name.
+/// A server at the top of the tree: a "## " heading of any host's
+/// ~/.checkup, or a host of ~/.lookoutrc. A heading and a host with the
+/// same name are one server, so its checks and its services sit together,
+/// whichever host runs the checks.
+struct Place {
+    title: String,
+    /// The host of ~/.lookoutrc that is this server, if any.
+    host: Option<usize>,
+    checks: Vec<Row>,
+    /// Its lists of services, as indexes into `groups`.
+    lists: Vec<usize>,
+}
+
+/// One list of a host's services.
 struct Group {
-    host: usize,
     title: String,
     kids: Vec<Row>,
 }
 
-impl Group {
-    fn services(&self) -> bool {
-        matches!(self.kids.first(), Some(Row::Unit(..)))
-    }
-}
-
-/// A row of the tree: a host, a branch, a check or a service.
+/// A row of the tree: a server, a list of services, a check or a service.
 #[derive(Clone, PartialEq)]
 enum Row {
-    Host(usize),
+    Place(usize),
     Group(usize),
     Check(usize, String, String),
     /// host, name, state, description
@@ -108,10 +114,28 @@ enum Row {
 
 fn depth(r: &Row) -> usize {
     match r {
-        Row::Host(_) => 0,
-        Row::Group(_) => 1,
-        _ => 2,
+        Row::Place(_) => 0,
+        Row::Group(_) | Row::Check(..) => 1,
+        Row::Unit(..) => 2,
     }
+}
+
+/// A server's name without the symbol in front, in small letters.
+fn bare(title: &str) -> String {
+    title.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+}
+
+/// The server called `title`, made if new. A heading's title, with its
+/// symbol, wins over a host's plain name.
+fn place_of(places: &mut Vec<Place>, title: &str, heading: bool) -> usize {
+    if let Some(pi) = places.iter().position(|p| bare(&p.title) == bare(title)) {
+        if heading {
+            places[pi].title = title.to_string();
+        }
+        return pi;
+    }
+    places.push(Place { title: title.to_string(), host: None, checks: Vec::new(), lists: Vec::new() });
+    places.len() - 1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -192,7 +216,7 @@ fn parse_list(text: &str) -> Vec<Item> {
         }
         if units {
             if let Some(u) = parse_unit(line) {
-                out.extend(head.take().map(Item::Head));
+                out.extend(head.take().map(Item::List));
                 out.push(u);
             }
             continue;
@@ -281,15 +305,15 @@ fn label(title: &str, c: u8, note: &str) -> String {
     style::fg(&style::bold(&text), c)
 }
 
-/// A check or service row: its dot, its name in `nw` characters, and
-/// its latest news.
-fn leaf(state: State, name: &str, nw: usize, text: &str, w: usize) -> String {
-    let mut text = fit(text, w.saturating_sub(nw + 8));
+/// A check or service row, `indent` spaces in: its dot, its name in `nw`
+/// characters, and its latest news.
+fn leaf(state: State, name: &str, nw: usize, indent: usize, text: &str, w: usize) -> String {
+    let mut text = fit(text, w.saturating_sub(indent + nw + 3));
     if state != State::Fine && state != State::Shaky {
         text = style::fg(&text, color(state));
     }
     let mark = if state == State::Unknown { "○" } else { "●" };
-    format!("     {} {} {text}", style::fg(mark, color(state)), fit(name, nw))
+    format!("{}{} {} {text}", " ".repeat(indent), style::fg(mark, color(state)), fit(name, nw))
 }
 
 /// The rows of the list from `first` that fit in `vis`, keeping `sel` in view.
@@ -435,6 +459,7 @@ fn follow(i: usize, target: String, tx: Tx, slot: Arc<Mutex<Option<Child>>>) {
 struct App {
     hosts: Vec<Host>,
     runs: HashMap<(usize, String), VecDeque<Run>>,
+    places: Vec<Place>,
     groups: Vec<Group>,
     rows: Vec<Row>,
     sel: usize,
@@ -475,6 +500,7 @@ impl App {
         let mut app = App {
             hosts,
             runs: HashMap::new(),
+            places: Vec::new(),
             groups: Vec::new(),
             rows: Vec::new(),
             sel: 0,
@@ -536,36 +562,40 @@ impl App {
         }
     }
 
-    /// The tree: each host, its branches, and their checks and services.
+    /// The tree: each server, its checks, and its lists of services.
     fn rebuild_rows(&mut self) {
         let keep = self.rows.get(self.sel).filter(|_| self.picked).cloned();
+        self.places.clear();
         self.groups.clear();
         for (i, h) in self.hosts.iter().enumerate() {
-            let first = self.groups.len();
+            let home = place_of(&mut self.places, &h.name, false);
+            self.places[home].host = Some(i);
+            // Checks above the first heading are the host's own.
+            let mut at = home;
             for it in &h.items {
-                let title = match it {
-                    Item::Head(t) => Some(t.clone()),
-                    _ if self.groups.len() == first => Some(h.name.clone()),
-                    _ => None,
-                };
-                if let Some(title) = title {
-                    self.groups.push(Group { host: i, title, kids: Vec::new() });
+                match it {
+                    Item::Head(t) => at = place_of(&mut self.places, t, true),
+                    Item::Check(k, n) => self.places[at].checks.push(Row::Check(i, k.clone(), n.clone())),
+                    Item::List(t) => {
+                        self.groups.push(Group { title: t.clone(), kids: Vec::new() });
+                        self.places[home].lists.push(self.groups.len() - 1);
+                    }
+                    Item::Unit(n, st, d) => {
+                        if let Some(g) = self.groups.last_mut() {
+                            g.kids.push(Row::Unit(i, n.clone(), st.clone(), d.clone()));
+                        }
+                    }
                 }
-                let kid = match it {
-                    Item::Check(k, n) => Row::Check(i, k.clone(), n.clone()),
-                    Item::Unit(n, st, d) => Row::Unit(i, n.clone(), st.clone(), d.clone()),
-                    Item::Head(_) => continue,
-                };
-                self.groups.last_mut().unwrap().kids.push(kid);
             }
         }
         self.rows.clear();
-        for i in 0..self.hosts.len() {
-            self.rows.push(Row::Host(i));
-            if !self.is_open(&Row::Host(i)) {
+        for pi in 0..self.places.len() {
+            self.rows.push(Row::Place(pi));
+            if !self.is_open(&Row::Place(pi)) {
                 continue;
             }
-            for gi in (0..self.groups.len()).filter(|&gi| self.groups[gi].host == i) {
+            self.rows.extend(self.places[pi].checks.iter().cloned());
+            for gi in self.places[pi].lists.clone() {
                 self.rows.push(Row::Group(gi));
                 if self.is_open(&Row::Group(gi)) {
                     self.rows.extend(self.groups[gi].kids.iter().cloned());
@@ -580,13 +610,14 @@ impl App {
         self.picked |= matches!(self.rows.get(self.sel), Some(Row::Check(..)));
     }
 
-    /// A branch's name in `flipped`, and whether it starts open.
+    /// A branch's name in `flipped`, and whether it starts open: a server
+    /// starts open, a list of services folded.
     fn fold_key(&self, r: &Row) -> Option<(String, bool)> {
         match r {
-            Row::Host(i) => Some((self.hosts[*i].name.clone(), true)),
+            Row::Place(pi) => Some((bare(&self.places[*pi].title), true)),
             Row::Group(gi) => {
-                let g = &self.groups[*gi];
-                Some((format!("{}\t{}", self.hosts[g.host].name, g.title), !g.services()))
+                let pi = self.places.iter().position(|p| p.lists.contains(gi))?;
+                Some((format!("{}\t{}", bare(&self.places[pi].title), self.groups[*gi].title), false))
             }
             _ => None,
         }
@@ -643,50 +674,40 @@ impl App {
         check_state(self.runs.get(&(host, name.to_string())))
     }
 
+    /// A check's or service's state; unknown while its host gives no answer.
     fn kid_state(&self, r: &Row) -> State {
         match r {
+            Row::Check(h, _, _) | Row::Unit(h, ..) if self.hosts[*h].gone.is_some() => State::Unknown,
             Row::Check(h, _, n) => self.state(*h, n),
             Row::Unit(_, _, st, _) => unit_state(st),
             _ => State::Unknown,
         }
     }
 
-    /// A branch's title in its colour, with "down" or "2 down" after it.
+    /// A list's title in its colour, with "down" or "2 down" after it.
     fn group_label(&self, gi: usize) -> String {
         let g = &self.groups[gi];
-        let (c, note) = if self.hosts[g.host].gone.is_some() {
-            (DIM, String::new())
-        } else {
-            let states: Vec<State> = g.kids.iter().map(|r| self.kid_state(r)).collect();
-            group_state(&states)
-        };
+        let (c, note) = group_state(&g.kids.iter().map(|r| self.kid_state(r)).collect::<Vec<_>>());
         label(&g.title, c, &note)
     }
 
-    /// A host's name, red with "no connection" when ssh fails.
-    fn host_label(&self, i: usize) -> String {
-        let (c, note) = if self.hosts[i].gone.is_some() {
+    /// A server's title in its colour: red with "no connection" when it is
+    /// a host that gives no answer.
+    fn place_label(&self, pi: usize) -> String {
+        let p = &self.places[pi];
+        let (c, note) = if p.host.is_some_and(|i| self.hosts[i].gone.is_some()) {
             (FAIL, "no connection".to_string())
         } else {
-            let kids = self.groups.iter().filter(|g| g.host == i).flat_map(|g| &g.kids);
-            group_state(&kids.map(|r| self.kid_state(r)).collect::<Vec<_>>())
+            let units = p.lists.iter().flat_map(|&gi| &self.groups[gi].kids);
+            group_state(&p.checks.iter().chain(units).map(|r| self.kid_state(r)).collect::<Vec<_>>())
         };
-        label(&self.hosts[i].name, c, &note)
+        label(&p.title, c, &note)
     }
 
-    /// The top line: each server of ~/.checkup, or the host when it has
-    /// none or gives no answer.
+    /// The top line: each server in its colour, and when the checks last came.
     fn render_top(&mut self) {
         let mut parts = vec![style::bold(" lookout")];
-        for i in 0..self.hosts.len() {
-            let mine: Vec<usize> =
-                (0..self.groups.len()).filter(|&gi| self.groups[gi].host == i && !self.groups[gi].services()).collect();
-            if self.hosts[i].gone.is_some() || mine.is_empty() {
-                parts.push(self.host_label(i));
-            } else {
-                parts.extend(mine.into_iter().map(|gi| self.group_label(gi)));
-            }
-        }
+        parts.extend((0..self.places.len()).map(|pi| self.place_label(pi)));
         // A host with only services never sends a run, so it has no say.
         let checked = self.hosts.iter().filter(|h| h.items.iter().any(|it| matches!(it, Item::Check(..))));
         let note = if self.hosts.iter().any(|h| h.items.is_empty() && h.gone.is_none()) {
@@ -712,10 +733,9 @@ impl App {
             let row = &self.rows[r];
             let arrow = style::fg(if self.is_open(row) { "▾" } else { "▸" }, DIM);
             let line = match row {
-                Row::Host(i) => format!(" {arrow} {}", self.host_label(*i)),
+                Row::Place(pi) => format!(" {arrow} {}", self.place_label(*pi)),
                 Row::Group(gi) => {
-                    let g = &self.groups[*gi];
-                    let n = if g.services() { style::fg(&format!("  {}", g.kids.len()), DIM) } else { String::new() };
+                    let n = style::fg(&format!("  {}", self.groups[*gi].kids.len()), DIM);
                     format!("   {arrow} {}{n}", self.group_label(*gi))
                 }
                 Row::Check(h, kind, name) => {
@@ -725,11 +745,11 @@ impl App {
                         Some(run) if !run.why.is_empty() => run.why.clone(),
                         Some(run) => run.value.map(|v| unit(kind, v)).unwrap_or("running".into()),
                     };
-                    leaf(state, name, 14, &text, w)
+                    leaf(state, name, 14, 3, &text, w)
                 }
                 Row::Unit(_, name, st, desc) => {
                     let state = unit_state(st);
-                    leaf(state, name, 18, if state == State::Fine { desc } else { st }, w)
+                    leaf(state, name, 18, 5, if state == State::Fine { desc } else { st }, w)
                 }
             };
             let line = fit_ansi(&line, w);
@@ -984,10 +1004,10 @@ mod tests {
             vec![
                 Item::Head("Web".into()),
                 Item::Check("url".into(), "site".into()),
-                Item::Head("Services".into()),
+                Item::List("Services".into()),
                 Item::Unit("nginx".into(), "running".into(), "A web server".into()),
                 Item::Unit("mail".into(), "failed".into(), "Mail".into()),
-                Item::Head("Containers".into()),
+                Item::List("Containers".into()),
                 Item::Unit("db".into(), "exited".into(), "postgres, Exited (0)".into()),
             ]
         );
@@ -1003,7 +1023,7 @@ mod tests {
         app.hosts.push(Host { name: "web".into(), items, last: 0, gone: None });
         app.rebuild_rows();
         let at = |app: &App, title: &str| {
-            app.rows.iter().position(|r| matches!(r, Row::Group(gi) if app.groups[*gi].title == title)).unwrap()
+            app.rows.iter().position(|r| matches!(r, Row::Place(pi) if app.places[*pi].title == title)).unwrap()
         };
         // Folding the last open checks once sent the choice to the top.
         for g in ["A", "B"] {
@@ -1022,6 +1042,21 @@ mod tests {
         assert_eq!(app.sel, app.rows.len() - 1);
         app.move_sel(isize::MIN / 2);
         assert_eq!(app.sel, 0);
+    }
+
+    #[test]
+    fn a_heading_and_a_host_of_the_same_name_are_one_server() {
+        let mut app = App::new(Vec::new());
+        let checks = parse_list("## ⌂ Web\nproc a x\n## ♜ Game\nurl site https://x/ ok\n## ✿ Shop\nurl s https://y/ ok\n");
+        app.hosts.push(Host { name: "web".into(), items: checks, last: 0, gone: None });
+        let units = parse_list("@@ Services\nspare.service loaded active running spare\n");
+        app.hosts.push(Host { name: "game".into(), items: units, last: 0, gone: None });
+        app.rebuild_rows();
+        let titles: Vec<&str> = app.places.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["⌂ Web", "♜ Game", "✿ Shop"]);
+        let game = &app.places[1];
+        assert_eq!((game.host, game.checks.len(), game.lists.len()), (Some(1), 1, 1));
+        assert_eq!(app.places[2].host, None);
     }
 
     #[test]

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4 (2026-11-28)
+
+- The tree starts from the servers, not from the hosts that run the
+  checks. A server watched over the web (a `## ` heading) no longer
+  sits under the host that checks it. A heading and a host with the
+  same name are one server, with its checks and its services together.
+
 ## 0.2.3 (2026-11-28)
 
 - A server with no checks, only services, works: the top line no longer

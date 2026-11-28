@@ -4,7 +4,7 @@
 
 **Your servers at a glance: every check as a status and a graph. Written in Rust.**
 
-![Version](https://img.shields.io/badge/version-0.2.3-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
+![Version](https://img.shields.io/badge/version-0.2.4-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
 
 Server checks as statuses and graphs, in the terminal. Part of the
 [Fe2O3](https://github.com/isene/fe2o3) suite, built on
@@ -25,8 +25,8 @@ every 5 minutes. lookout shows them:
 - the services that run or have failed on each server (systemd, and
   Docker containers while Docker runs), in branches that start folded.
 
-The list on the left is a tree: each host, its servers and services,
-and their checks. Any branch folds.
+The list on the left is a tree: each server, its checks and its
+services. Any branch folds.
 
 ## Setup
 
@@ -42,9 +42,12 @@ server with no `~/.checkup` shows only its services.
 
 lookout opens one ssh connection per server while it runs. It reads the
 server's `~/.checkup` and its list of services once, and follows its
-`~/.checkup.log`. In
-`~/.checkup` a line starting with `## ` starts a server, so one host can
-watch others over the web. A symbol in front shows its kind:
+`~/.checkup.log`.
+
+In `~/.checkup` a line starting with `## ` starts a server, so one host
+can watch others over the web. A server with the name of a host in
+`~/.lookoutrc` is that host: its checks and services sit in one branch.
+A symbol in front shows its kind:
 
 ```
 ## ⌂ Home
