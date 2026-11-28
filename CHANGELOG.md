@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6 (2026-11-28)
+
+- lookout starts with every branch folded and the first row chosen.
+
 ## 0.2.5 (2026-11-28)
 
 - The services you made yourself come first under each server, in an

@@ -4,7 +4,7 @@
 
 **Your servers at a glance: every check as a status and a graph. Written in Rust.**
 
-![Version](https://img.shields.io/badge/version-0.2.5-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
+![Version](https://img.shields.io/badge/version-0.2.6-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
 
 Server checks as statuses and graphs, in the terminal. Part of the
 [Fe2O3](https://github.com/isene/fe2o3) suite, built on
@@ -23,13 +23,14 @@ every 5 minutes. lookout shows them:
 - a graph of the chosen check over 24 hours or 7 days;
 - a strip under the graph, red where a run failed;
 - the services that run or have failed on each server (systemd, and
-  Docker containers while Docker runs), in branches that start folded;
-- the services you made yourself first, in an open branch called Apps.
+  Docker containers while Docker runs);
+- the services you made yourself first, in a branch called Apps.
   lookout knows them by their unit files, made by hand in
   `/etc/systemd/system` or `~/.config/systemd/user`.
 
 The list on the left is a tree: each server, its checks and its
-services. Any branch folds.
+services. It starts with every branch folded and the first server
+chosen.
 
 ## Setup
 

@@ -507,12 +507,8 @@ struct App {
     /// system has no such thing; lookout then looks on a timer.
     wake: Option<crust::Wake>,
     children: Vec<Arc<Mutex<Option<Child>>>>,
-    /// Branches folded or opened against their default: a host and its
-    /// checks start open, a list of services starts folded.
-    flipped: HashSet<String>,
-    /// Set once a check is chosen, by lookout at start or by a key.
-    /// From then on a new list or a fold keeps the chosen row.
-    picked: bool,
+    /// The open branches. Everything starts folded.
+    open: HashSet<String>,
 }
 
 impl App {
@@ -545,8 +541,7 @@ impl App {
             rx,
             wake,
             children,
-            flipped: HashSet::new(),
-            picked: false,
+            open: HashSet::new(),
         };
         app.layout();
         app.rebuild_rows();
@@ -596,7 +591,7 @@ impl App {
 
     /// The tree: each server, its checks, and its lists of services.
     fn rebuild_rows(&mut self) {
-        let keep = self.rows.get(self.sel).filter(|_| self.picked).cloned();
+        let keep = self.rows.get(self.sel).cloned();
         self.places.clear();
         self.groups.clear();
         for (i, h) in self.hosts.iter().enumerate() {
@@ -635,42 +630,35 @@ impl App {
             }
         }
         let last = self.rows.len().saturating_sub(1);
-        self.sel = match keep {
-            Some(k) => self.rows.iter().position(|r| *r == k).unwrap_or(self.sel.min(last)),
-            None => self.rows.iter().position(|r| matches!(r, Row::Check(..))).unwrap_or(0),
-        };
-        self.picked |= matches!(self.rows.get(self.sel), Some(Row::Check(..)));
+        self.sel = keep.and_then(|k| self.rows.iter().position(|r| *r == k)).unwrap_or(self.sel.min(last));
     }
 
-    /// A branch's name in `flipped`, and whether it starts open: a server
-    /// and its Apps start open, the other lists of services folded.
-    fn fold_key(&self, r: &Row) -> Option<(String, bool)> {
+    /// A branch's name in `open`.
+    fn fold_key(&self, r: &Row) -> Option<String> {
         match r {
-            Row::Place(pi) => Some((bare(&self.places[*pi].title), true)),
+            Row::Place(pi) => Some(bare(&self.places[*pi].title)),
             Row::Group(gi) => {
                 let pi = self.places.iter().position(|p| p.lists.contains(gi))?;
-                let g = &self.groups[*gi];
-                Some((format!("{}\t{}", bare(&self.places[pi].title), g.title), g.title == APPS))
+                Some(format!("{}\t{}", bare(&self.places[pi].title), self.groups[*gi].title))
             }
             _ => None,
         }
     }
 
     fn is_open(&self, r: &Row) -> bool {
-        self.fold_key(r).is_some_and(|(k, open)| open != self.flipped.contains(&k))
+        self.fold_key(r).is_some_and(|k| self.open.contains(&k))
     }
 
     /// Open or fold the chosen branch.
     fn set_open(&mut self, open: bool) {
-        let Some((k, start)) = self.rows.get(self.sel).and_then(|r| self.fold_key(r)) else {
+        let Some(k) = self.rows.get(self.sel).and_then(|r| self.fold_key(r)) else {
             return;
         };
-        if open == start {
-            self.flipped.remove(&k);
+        if open {
+            self.open.insert(k);
         } else {
-            self.flipped.insert(k);
+            self.open.remove(&k);
         }
-        self.picked = true;
         self.rebuild_rows();
     }
 
@@ -696,7 +684,6 @@ impl App {
     fn move_sel(&mut self, step: isize) {
         let last = self.rows.len().saturating_sub(1) as isize;
         self.sel = (self.sel as isize + step).clamp(0, last) as usize;
-        self.picked = true;
     }
 
     fn last_run(&self, host: usize, name: &str) -> Option<&Run> {
@@ -1056,14 +1043,19 @@ mod tests {
     }
 
     #[test]
-    fn folding_keeps_the_chosen_row_and_left_folds_the_branch_above() {
+    fn all_starts_folded_on_row_one_and_folding_keeps_the_chosen_row() {
         let mut app = App::new(Vec::new());
         let items = parse_list("## A\nproc a x\n## B\nproc b y\n");
         app.hosts.push(Host { name: "web".into(), items, last: 0, gone: None });
         app.rebuild_rows();
+        assert_eq!((app.sel, app.rows.len()), (0, 3));
         let at = |app: &App, title: &str| {
             app.rows.iter().position(|r| matches!(r, Row::Place(pi) if app.places[*pi].title == title)).unwrap()
         };
+        for g in ["A", "B"] {
+            app.sel = at(&app, g);
+            app.set_open(true);
+        }
         // Folding the last open checks once sent the choice to the top.
         for g in ["A", "B"] {
             app.sel = at(&app, g);
