@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.7 (2026-11-28)
+
+- Each service's name has the colour of its kind: your apps in bold
+  gold, containers in light blue, and the rest by a word in the name
+  (web server, database, network, access, hardware, sound and desktop,
+  packages, system). The right pane names the kind.
+
 ## 0.2.6 (2026-11-28)
 
 - lookout starts with every branch folded and the first row chosen.

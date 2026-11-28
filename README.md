@@ -4,7 +4,7 @@
 
 **Your servers at a glance: every check as a status and a graph. Written in Rust.**
 
-![Version](https://img.shields.io/badge/version-0.2.6-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
+![Version](https://img.shields.io/badge/version-0.2.7-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
 
 Server checks as statuses and graphs, in the terminal. Part of the
 [Fe2O3](https://github.com/isene/fe2o3) suite, built on
@@ -26,7 +26,11 @@ every 5 minutes. lookout shows them:
   Docker containers while Docker runs);
 - the services you made yourself first, in a branch called Apps.
   lookout knows them by their unit files, made by hand in
-  `/etc/systemd/system` or `~/.config/systemd/user`.
+  `/etc/systemd/system` or `~/.config/systemd/user`;
+- each service's name in the colour of its kind: your apps in bold
+  gold, then web servers, databases, network, access, hardware, sound
+  and desktop, packages, system and containers. The right pane names
+  the kind. The dot keeps green, amber or red for the state.
 
 The list on the left is a tree: each server, its checks and its
 services. It starts with every branch folded and the first server

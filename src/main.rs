@@ -108,8 +108,8 @@ enum Row {
     Place(usize),
     Group(usize),
     Check(usize, String, String),
-    /// host, name, state, description
-    Unit(usize, String, String, String),
+    /// host, name, state, description, and its kind and colour
+    Unit(usize, String, String, String, (&'static str, u8)),
 }
 
 fn depth(r: &Row) -> usize {
@@ -200,6 +200,42 @@ fn parse_unit(line: &str) -> Option<Item> {
     let name = f.next()?.trim_end_matches(".service").to_string();
     let state = f.nth(2)?.to_string();
     Some(Item::Unit(name, state, f.collect::<Vec<_>>().join(" ")))
+}
+
+/// Kinds of services, each with its colour, found by a word in the name.
+/// The first match wins, so "systemd-networkd" is network, not system.
+/// Green, amber and red stay for the dots, which show the state.
+const KINDS: &[(&str, u8, &[&str])] = &[
+    ("web server", 81, &["apache", "nginx", "caddy", "httpd", "haproxy", "traefik", "fcgiwrap", "php"]),
+    ("database", 176, &["postgres", "mysql", "mariadb", "redis", "mongo", "memcache", "influx"]),
+    (
+        "network",
+        111,
+        &["network", "resolve", "wpa_supplicant", "modem", "dhcp", "avahi", "ntp", "timesync", "chrony", "bluetooth", "tailscale", "vpn", "ppp"],
+    ),
+    ("access", 146, &["ssh", "fail2ban", "polkit", "ufw", "apparmor", "accounts-daemon", "login", "getty", "keyring", "gpg-agent"]),
+    ("hardware", 144, &["udisk", "upower", "thermald", "acpi", "bolt", "fwupd", "tlp", "power", "rtkit", "multipath", "irqbalance", "smartd", "udev"]),
+    ("sound and desktop", 219, &["pipewire", "wireplumber", "pulse", "xdg-", "dconf", "gvfs", "portal"]),
+    ("packages", 109, &["snap", "unattended-upgrade", "packagekit", "apt"]),
+    ("system", 247, &["systemd", "dbus", "cron", "atd", "syslog", "journal", "user@"]),
+];
+/// The owner's own services, in gold and bold.
+const APP_COLOR: u8 = 222;
+const CONTAINER_COLOR: u8 = 117;
+
+/// A service's kind and colour: an app, a container, or by its name.
+fn kind_of(list: &str, name: &str) -> (&'static str, u8) {
+    match list {
+        APPS => ("app", APP_COLOR),
+        "Containers" => ("container", CONTAINER_COLOR),
+        _ => {
+            let n = name.to_lowercase();
+            KINDS
+                .iter()
+                .find(|(_, _, words)| words.iter().any(|w| n.contains(w)))
+                .map_or(("service", 252), |(k, c, _)| (*k, *c))
+        }
+    }
 }
 
 /// The list of the services the server's owner made, which comes first.
@@ -334,14 +370,18 @@ fn label(title: &str, c: u8, note: &str) -> String {
 }
 
 /// A check or service row, `indent` spaces in: its dot, its name in `nw`
-/// characters, and its latest news.
-fn leaf(state: State, name: &str, nw: usize, indent: usize, text: &str, w: usize) -> String {
+/// characters and colour `nc` (an app's in bold), and its latest news.
+fn leaf(state: State, name: &str, nc: Option<u8>, nw: usize, indent: usize, text: &str, w: usize) -> String {
     let mut text = fit(text, w.saturating_sub(indent + nw + 3));
     if state != State::Fine && state != State::Shaky {
         text = style::fg(&text, color(state));
     }
     let mark = if state == State::Unknown { "○" } else { "●" };
-    format!("{}{} {} {text}", " ".repeat(indent), style::fg(mark, color(state)), fit(name, nw))
+    let mut name = fit(name, nw);
+    if let Some(c) = nc {
+        name = style::fg(&if c == APP_COLOR { style::bold(&name) } else { name }, c);
+    }
+    format!("{}{} {name} {text}", " ".repeat(indent), style::fg(mark, color(state)))
 }
 
 /// The rows of the list from `first` that fit in `vis`, keeping `sel` in view.
@@ -609,7 +649,8 @@ impl App {
                     }
                     Item::Unit(n, st, d) => {
                         if let Some(g) = self.groups.last_mut() {
-                            g.kids.push(Row::Unit(i, n.clone(), st.clone(), d.clone()));
+                            let kind = kind_of(&g.title, n);
+                            g.kids.push(Row::Unit(i, n.clone(), st.clone(), d.clone(), kind));
                         }
                     }
                 }
@@ -699,7 +740,7 @@ impl App {
         match r {
             Row::Check(h, _, _) | Row::Unit(h, ..) if self.hosts[*h].gone.is_some() => State::Unknown,
             Row::Check(h, _, n) => self.state(*h, n),
-            Row::Unit(_, _, st, _) => unit_state(st),
+            Row::Unit(_, _, st, ..) => unit_state(st),
             _ => State::Unknown,
         }
     }
@@ -765,11 +806,11 @@ impl App {
                         Some(run) if !run.why.is_empty() => run.why.clone(),
                         Some(run) => run.value.map(|v| unit(kind, v)).unwrap_or("running".into()),
                     };
-                    leaf(state, name, 14, 3, &text, w)
+                    leaf(state, name, None, 14, 3, &text, w)
                 }
-                Row::Unit(_, name, st, desc) => {
+                Row::Unit(_, name, st, desc, (_, c)) => {
                     let state = unit_state(st);
-                    leaf(state, name, 18, 5, if state == State::Fine { desc } else { st }, w)
+                    leaf(state, name, Some(*c), 18, 5, if state == State::Fine { desc } else { st }, w)
                 }
             };
             let line = fit_ansi(&line, w);
@@ -784,9 +825,10 @@ impl App {
         let Some(Row::Check(h, kind, name)) = row else {
             self.graph_sig.clear();
             let text = match row {
-                Some(Row::Unit(h, name, st, desc)) => format!(
-                    "{}  {}\n\n{desc}\n\n{}",
-                    style::bold(&name),
+                Some(Row::Unit(h, name, st, desc, (kind, c))) => format!(
+                    "{}  {}  {}\n\n{desc}\n\n{}",
+                    style::fg(&style::bold(&name), c),
+                    style::fg(kind, c),
                     style::fg(&format!("{st} on {}", self.hosts[h].name), color(unit_state(&st))),
                     style::fg("lookout lists the services when it connects.", DIM)
                 ),
@@ -1088,6 +1130,19 @@ mod tests {
         let game = &app.places[1];
         assert_eq!((game.host, game.checks.len(), game.lists.len()), (Some(1), 1, 1));
         assert_eq!(app.places[2].host, None);
+    }
+
+    #[test]
+    fn each_service_gets_the_colour_of_its_kind() {
+        assert_eq!(kind_of(APPS, "spare").0, "app");
+        assert_eq!(kind_of("Containers", "db").0, "container");
+        assert_eq!(kind_of("Services", "apache2").0, "web server");
+        assert_eq!(kind_of("Services", "postgresql@16-main").0, "database");
+        assert_eq!(kind_of("Services", "systemd-networkd").0, "network");
+        assert_eq!(kind_of("Services", "systemd-udevd").0, "hardware");
+        assert_eq!(kind_of("Services", "systemd-journald").0, "system");
+        assert_eq!(kind_of("Services", "ModemManager").0, "network");
+        assert_eq!(kind_of("Services", "bitlbee"), ("service", 252));
     }
 
     #[test]
