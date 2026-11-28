@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 (2026-11-28)
+
+- PgUp, PgDn, Home and End move in the list.
+- Left on a check or a service folds the branch above it and chooses it.
+- Fixed: folding the last open checks sent the choice to the top row.
+
 ## 0.2.0 (2026-11-28)
 
 - Lists each server's services: the systemd ones that run or have

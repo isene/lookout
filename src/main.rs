@@ -28,8 +28,9 @@ Each server runs fleet's server/checkup.py from cron. lookout reads its
 In ~/.checkup a line starting with \"## \" starts a server.
 Under each server lookout lists its running and failed services.
 
-Keys: j/k or arrows move, Enter or Space folds and opens, h/l fold and
-open, t shows 24 hours or 7 days, q quits.";
+Keys: j/k or arrows move, PgUp/PgDn and Home/End jump, Enter or Space
+folds and opens, Left/h and Right/l fold and open, t shows 24 hours or
+7 days, q quits.";
 
 /// Check runs in a day, one each 5 minutes.
 const DAY: usize = 288;
@@ -448,6 +449,9 @@ struct App {
     /// Branches folded or opened against their default: a host and its
     /// checks start open, a list of services starts folded.
     flipped: HashSet<String>,
+    /// Set once a check is chosen, by lookout at start or by a key.
+    /// From then on a new list or a fold keeps the chosen row.
+    picked: bool,
 }
 
 impl App {
@@ -479,6 +483,7 @@ impl App {
             wake,
             children,
             flipped: HashSet::new(),
+            picked: false,
         };
         app.layout();
         app.rebuild_rows();
@@ -527,9 +532,7 @@ impl App {
 
     /// The tree: each host, its branches, and their checks and services.
     fn rebuild_rows(&mut self) {
-        // Until the first checks arrive, nobody has chosen a row.
-        let chosen = self.rows.iter().any(|r| matches!(r, Row::Check(..)));
-        let keep = self.rows.get(self.sel).filter(|_| chosen).cloned();
+        let keep = self.rows.get(self.sel).filter(|_| self.picked).cloned();
         self.groups.clear();
         for (i, h) in self.hosts.iter().enumerate() {
             let first = self.groups.len();
@@ -563,9 +566,12 @@ impl App {
                 }
             }
         }
-        self.sel = keep
-            .and_then(|k| self.rows.iter().position(|r| *r == k))
-            .unwrap_or_else(|| self.rows.iter().position(|r| matches!(r, Row::Check(..))).unwrap_or(0));
+        let last = self.rows.len().saturating_sub(1);
+        self.sel = match keep {
+            Some(k) => self.rows.iter().position(|r| *r == k).unwrap_or(self.sel.min(last)),
+            None => self.rows.iter().position(|r| matches!(r, Row::Check(..))).unwrap_or(0),
+        };
+        self.picked |= matches!(self.rows.get(self.sel), Some(Row::Check(..)));
     }
 
     /// A branch's name in `flipped`, and whether it starts open.
@@ -594,6 +600,7 @@ impl App {
         } else {
             self.flipped.insert(k);
         }
+        self.picked = true;
         self.rebuild_rows();
     }
 
@@ -602,22 +609,24 @@ impl App {
         self.set_open(!open);
     }
 
-    /// Fold an open branch, or else go up to the branch above.
+    /// Fold the chosen branch; on a check, a service or a folded branch,
+    /// fold the branch above it and choose that.
     fn left(&mut self) {
-        let r = self.rows[self.sel].clone();
-        if self.is_open(&r) {
-            return self.set_open(false);
+        let Some(r) = self.rows.get(self.sel).cloned() else { return };
+        if !self.is_open(&r) {
+            match self.rows[..self.sel].iter().rposition(|x| depth(x) < depth(&r)) {
+                Some(p) => self.sel = p,
+                None => return,
+            }
         }
-        if let Some(p) = self.rows[..self.sel].iter().rposition(|x| depth(x) < depth(&r)) {
-            self.sel = p;
-        }
+        self.set_open(false);
     }
 
+    /// Move the choice by `step` rows, stopping at the first and last.
     fn move_sel(&mut self, step: isize) {
-        let i = self.sel as isize + step;
-        if i >= 0 && (i as usize) < self.rows.len() {
-            self.sel = i as usize;
-        }
+        let last = self.rows.len().saturating_sub(1) as isize;
+        self.sel = (self.sel as isize + step).clamp(0, last) as usize;
+        self.picked = true;
     }
 
     fn last_run(&self, host: usize, name: &str) -> Option<&Run> {
@@ -826,6 +835,10 @@ impl App {
                 Some("q") | Some("ESC") => break,
                 Some("j") | Some("DOWN") => self.move_sel(1),
                 Some("k") | Some("UP") => self.move_sel(-1),
+                Some("PgDOWN") => self.move_sel(self.list.h as isize),
+                Some("PgUP") => self.move_sel(-(self.list.h as isize)),
+                Some("HOME") => self.move_sel(isize::MIN / 2),
+                Some("END") => self.move_sel(isize::MAX / 2),
                 Some("ENTER") | Some(" ") => self.toggle(),
                 Some("h") | Some("LEFT") => self.left(),
                 Some("l") | Some("RIGHT") => self.set_open(true),
@@ -960,6 +973,34 @@ mod tests {
         assert_eq!(unit_state("running"), State::Fine);
         assert_eq!(unit_state("failed"), State::Failing);
         assert_eq!(unit_state("exited"), State::Unknown);
+    }
+
+    #[test]
+    fn folding_keeps_the_chosen_row_and_left_folds_the_branch_above() {
+        let mut app = App::new(Vec::new());
+        let items = parse_list("## A\nproc a x\n## B\nproc b y\n");
+        app.hosts.push(Host { name: "web".into(), items, last: 0, gone: None });
+        app.rebuild_rows();
+        let at = |app: &App, title: &str| {
+            app.rows.iter().position(|r| matches!(r, Row::Group(gi) if app.groups[*gi].title == title)).unwrap()
+        };
+        // Folding the last open checks once sent the choice to the top.
+        for g in ["A", "B"] {
+            app.sel = at(&app, g);
+            app.set_open(false);
+            assert_eq!(app.sel, at(&app, g));
+        }
+        app.sel = at(&app, "A");
+        app.set_open(true);
+        app.move_sel(1);
+        assert!(matches!(app.rows[app.sel], Row::Check(..)));
+        app.left();
+        assert_eq!(app.sel, at(&app, "A"));
+        assert!(!app.is_open(&app.rows[app.sel].clone()));
+        app.move_sel(isize::MAX / 2);
+        assert_eq!(app.sel, app.rows.len() - 1);
+        app.move_sel(isize::MIN / 2);
+        assert_eq!(app.sel, 0);
     }
 
     #[test]
