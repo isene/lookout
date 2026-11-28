@@ -3,9 +3,10 @@
 //! Each server in ~/.lookoutrc gets one ssh connection while lookout is
 //! open. It reads the check list (~/.checkup) once, then follows the log
 //! (~/.checkup.log), which gains one line per check run, every 5 minutes.
-//! Nothing runs when lookout is closed.
+//! On the same connection it lists the services (systemd, and Docker when
+//! it runs) once. Nothing runs when lookout is closed.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -25,8 +26,10 @@ The target \"local\" reads this machine's own checks, without ssh.
 Each server runs fleet's server/checkup.py from cron. lookout reads its
 ~/.checkup and follows its ~/.checkup.log over ssh while it is open.
 In ~/.checkup a line starting with \"## \" starts a server.
+Under each server lookout lists its running and failed services.
 
-Keys: j/k or arrows move, t shows 24 hours or 7 days, q quits.";
+Keys: j/k or arrows move, Enter or Space folds and opens, h/l fold and
+open, t shows 24 hours or 7 days, q quits.";
 
 /// Check runs in a day, one each 5 minutes.
 const DAY: usize = 288;
@@ -57,6 +60,8 @@ enum Item {
     Head(String),
     /// kind, name
     Check(String, String),
+    /// name, state (running, failed, exited), description
+    Unit(String, String, String),
 }
 
 /// Each check of one run: name, number, what is wrong.
@@ -75,19 +80,37 @@ struct Host {
     gone: Option<String>,
 }
 
-/// A server in the list: a "## " heading of ~/.checkup and the checks
-/// under it. Checks above the first heading go under the host's name.
+/// A branch under a host: a "## " heading of ~/.checkup and the checks
+/// under it, or a list of services. Checks above the first heading go
+/// under the host's name.
 struct Group {
     host: usize,
     title: String,
-    checks: Vec<String>,
+    kids: Vec<Row>,
 }
 
-/// A row of the list: a server, or one of its checks.
+impl Group {
+    fn services(&self) -> bool {
+        matches!(self.kids.first(), Some(Row::Unit(..)))
+    }
+}
+
+/// A row of the tree: a host, a branch, a check or a service.
 #[derive(Clone, PartialEq)]
 enum Row {
+    Host(usize),
     Group(usize),
     Check(usize, String, String),
+    /// host, name, state, description
+    Unit(usize, String, String, String),
+}
+
+fn depth(r: &Row) -> usize {
+    match r {
+        Row::Host(_) => 0,
+        Row::Group(_) => 1,
+        _ => 2,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,10 +160,42 @@ fn group_state(states: &[State]) -> (u8, String) {
     }
 }
 
-/// The ~/.checkup lines that are checks, and the "## " headings.
+fn unit_state(state: &str) -> State {
+    match state {
+        "running" => State::Fine,
+        "failed" | "restarting" | "dead" => State::Failing,
+        _ => State::Unknown,
+    }
+}
+
+/// A service line, as systemctl's plain list prints it:
+/// "name.service loaded active running Description".
+fn parse_unit(line: &str) -> Option<Item> {
+    let mut f = line.split_whitespace().skip_while(|w| *w == "●");
+    let name = f.next()?.trim_end_matches(".service").to_string();
+    let state = f.nth(2)?.to_string();
+    Some(Item::Unit(name, state, f.collect::<Vec<_>>().join(" ")))
+}
+
+/// The ~/.checkup lines that are checks, and the "## " headings. After
+/// them, each "@@ " line starts a list of services; an empty one is left out.
 fn parse_list(text: &str) -> Vec<Item> {
     let mut out = Vec::new();
+    let mut units = false;
+    let mut head = None;
     for line in text.lines() {
+        if let Some(h) = line.strip_prefix("@@ ") {
+            units = true;
+            head = Some(h.trim().to_string());
+            continue;
+        }
+        if units {
+            if let Some(u) = parse_unit(line) {
+                out.extend(head.take().map(Item::Head));
+                out.push(u);
+            }
+            continue;
+        }
         if let Some(h) = line.strip_prefix("## ") {
             out.push(Item::Head(h.trim().to_string()));
             continue;
@@ -210,6 +265,32 @@ fn fit(s: &str, w: usize) -> String {
     out
 }
 
+/// Cut or pad a line with colours to `w` characters on screen.
+fn fit_ansi(s: &str, w: usize) -> String {
+    let n = crust::strip_ansi(s).chars().count();
+    if n > w {
+        return fit(&crust::strip_ansi(s), w);
+    }
+    format!("{s}{}", " ".repeat(w - n))
+}
+
+/// A title in bold and its colour, with a note after it.
+fn label(title: &str, c: u8, note: &str) -> String {
+    let text = if note.is_empty() { title.to_string() } else { format!("{title}  {note}") };
+    style::fg(&style::bold(&text), c)
+}
+
+/// A check or service row: its dot, its name in `nw` characters, and
+/// its latest news.
+fn leaf(state: State, name: &str, nw: usize, text: &str, w: usize) -> String {
+    let mut text = fit(text, w.saturating_sub(nw + 8));
+    if state != State::Fine && state != State::Shaky {
+        text = style::fg(&text, color(state));
+    }
+    let mark = if state == State::Unknown { "○" } else { "●" };
+    format!("     {} {} {text}", style::fg(mark, color(state)), fit(name, nw))
+}
+
 /// The rows of the list from `first` that fit in `vis`, keeping `sel` in view.
 fn window(sel: usize, n: usize, vis: usize) -> std::ops::Range<usize> {
     if n <= vis {
@@ -263,12 +344,20 @@ fn reader(target: &str, cmd: &str) -> Command {
     c
 }
 
-/// The shell line that prints a server's check list, then follows its log.
-/// Ubuntu's own `tail` (uutils) wakes about once a second while it waits;
-/// GNU tail, called `gnutail` there, sleeps until the file changes.
+/// The shell line that prints a server's check list and its services,
+/// then follows its log. Docker is asked only when it runs, so the list
+/// never starts it. Ubuntu's own `tail` (uutils) wakes about once a
+/// second while it waits; GNU tail, called `gnutail` there, sleeps until
+/// the file changes.
 fn follow_cmd() -> String {
+    let units = "list-units --type=service --state=running,failed --no-legend --plain 2>/dev/null";
     format!(
-        "cat .checkup; echo {SEP}; \
+        "cat .checkup; echo; \
+         echo '@@ Services'; systemctl {units}; \
+         echo '@@ User services'; systemctl --user {units}; \
+         echo '@@ Containers'; systemctl is-active -q docker 2>/dev/null && \
+         docker ps -a --format '{{{{.Names}}}} - - {{{{.State}}}} {{{{.Image}}}}, {{{{.Status}}}}' 2>/dev/null; \
+         echo {SEP}; \
          exec $(command -v gnutail || echo tail) -n {KEEP} -F .checkup.log 2>/dev/null"
     )
 }
@@ -356,6 +445,9 @@ struct App {
     /// system has no such thing; lookout then looks on a timer.
     wake: Option<crust::Wake>,
     children: Vec<Arc<Mutex<Option<Child>>>>,
+    /// Branches folded or opened against their default: a host and its
+    /// checks start open, a list of services starts folded.
+    flipped: HashSet<String>,
 }
 
 impl App {
@@ -386,6 +478,7 @@ impl App {
             rx,
             wake,
             children,
+            flipped: HashSet::new(),
         };
         app.layout();
         app.rebuild_rows();
@@ -432,31 +525,42 @@ impl App {
         }
     }
 
-    /// The list: each server, then its checks.
+    /// The tree: each host, its branches, and their checks and services.
     fn rebuild_rows(&mut self) {
-        let keep = self.rows.get(self.sel).filter(|r| matches!(r, Row::Check(..))).cloned();
-        self.rows.clear();
+        // Until the first checks arrive, nobody has chosen a row.
+        let chosen = self.rows.iter().any(|r| matches!(r, Row::Check(..)));
+        let keep = self.rows.get(self.sel).filter(|_| chosen).cloned();
         self.groups.clear();
         for (i, h) in self.hosts.iter().enumerate() {
             let first = self.groups.len();
             for it in &h.items {
                 let title = match it {
                     Item::Head(t) => Some(t.clone()),
-                    Item::Check(..) if self.groups.len() == first => Some(h.name.clone()),
-                    Item::Check(..) => None,
+                    _ if self.groups.len() == first => Some(h.name.clone()),
+                    _ => None,
                 };
                 if let Some(title) = title {
-                    self.groups.push(Group { host: i, title, checks: Vec::new() });
-                    self.rows.push(Row::Group(self.groups.len() - 1));
+                    self.groups.push(Group { host: i, title, kids: Vec::new() });
                 }
-                if let Item::Check(k, n) = it {
-                    self.groups.last_mut().unwrap().checks.push(n.clone());
-                    self.rows.push(Row::Check(i, k.clone(), n.clone()));
-                }
+                let kid = match it {
+                    Item::Check(k, n) => Row::Check(i, k.clone(), n.clone()),
+                    Item::Unit(n, st, d) => Row::Unit(i, n.clone(), st.clone(), d.clone()),
+                    Item::Head(_) => continue,
+                };
+                self.groups.last_mut().unwrap().kids.push(kid);
             }
-            if self.groups.len() == first {
-                self.groups.push(Group { host: i, title: h.name.clone(), checks: Vec::new() });
-                self.rows.push(Row::Group(first));
+        }
+        self.rows.clear();
+        for i in 0..self.hosts.len() {
+            self.rows.push(Row::Host(i));
+            if !self.is_open(&Row::Host(i)) {
+                continue;
+            }
+            for gi in (0..self.groups.len()).filter(|&gi| self.groups[gi].host == i) {
+                self.rows.push(Row::Group(gi));
+                if self.is_open(&Row::Group(gi)) {
+                    self.rows.extend(self.groups[gi].kids.iter().cloned());
+                }
             }
         }
         self.sel = keep
@@ -464,17 +568,55 @@ impl App {
             .unwrap_or_else(|| self.rows.iter().position(|r| matches!(r, Row::Check(..))).unwrap_or(0));
     }
 
+    /// A branch's name in `flipped`, and whether it starts open.
+    fn fold_key(&self, r: &Row) -> Option<(String, bool)> {
+        match r {
+            Row::Host(i) => Some((self.hosts[*i].name.clone(), true)),
+            Row::Group(gi) => {
+                let g = &self.groups[*gi];
+                Some((format!("{}\t{}", self.hosts[g.host].name, g.title), !g.services()))
+            }
+            _ => None,
+        }
+    }
+
+    fn is_open(&self, r: &Row) -> bool {
+        self.fold_key(r).is_some_and(|(k, open)| open != self.flipped.contains(&k))
+    }
+
+    /// Open or fold the chosen branch.
+    fn set_open(&mut self, open: bool) {
+        let Some((k, start)) = self.rows.get(self.sel).and_then(|r| self.fold_key(r)) else {
+            return;
+        };
+        if open == start {
+            self.flipped.remove(&k);
+        } else {
+            self.flipped.insert(k);
+        }
+        self.rebuild_rows();
+    }
+
+    fn toggle(&mut self) {
+        let open = self.rows.get(self.sel).is_some_and(|r| self.is_open(r));
+        self.set_open(!open);
+    }
+
+    /// Fold an open branch, or else go up to the branch above.
+    fn left(&mut self) {
+        let r = self.rows[self.sel].clone();
+        if self.is_open(&r) {
+            return self.set_open(false);
+        }
+        if let Some(p) = self.rows[..self.sel].iter().rposition(|x| depth(x) < depth(&r)) {
+            self.sel = p;
+        }
+    }
+
     fn move_sel(&mut self, step: isize) {
-        let mut i = self.sel as isize;
-        loop {
-            i += step;
-            if i < 0 || i >= self.rows.len() as isize {
-                return;
-            }
-            if matches!(self.rows[i as usize], Row::Check(..)) {
-                self.sel = i as usize;
-                return;
-            }
+        let i = self.sel as isize + step;
+        if i >= 0 && (i as usize) < self.rows.len() {
+            self.sel = i as usize;
         }
     }
 
@@ -486,35 +628,57 @@ impl App {
         check_state(self.runs.get(&(host, name.to_string())))
     }
 
-    /// A server's title in its colour, with "down" or "2 down" after it.
-    /// With no connection to its host, the host's first server is red.
+    fn kid_state(&self, r: &Row) -> State {
+        match r {
+            Row::Check(h, _, n) => self.state(*h, n),
+            Row::Unit(_, _, st, _) => unit_state(st),
+            _ => State::Unknown,
+        }
+    }
+
+    /// A branch's title in its colour, with "down" or "2 down" after it.
     fn group_label(&self, gi: usize) -> String {
         let g = &self.groups[gi];
         let (c, note) = if self.hosts[g.host].gone.is_some() {
-            let first = self.groups.iter().position(|x| x.host == g.host) == Some(gi);
-            if first {
-                (FAIL, "no connection".to_string())
-            } else {
-                (DIM, String::new())
-            }
+            (DIM, String::new())
         } else {
-            let states: Vec<State> = g.checks.iter().map(|n| self.state(g.host, n)).collect();
+            let states: Vec<State> = g.kids.iter().map(|r| self.kid_state(r)).collect();
             group_state(&states)
         };
-        let text = if note.is_empty() { g.title.clone() } else { format!("{}  {note}", g.title) };
-        style::fg(&style::bold(&text), c)
+        label(&g.title, c, &note)
     }
 
+    /// A host's name, red with "no connection" when ssh fails.
+    fn host_label(&self, i: usize) -> String {
+        let (c, note) = if self.hosts[i].gone.is_some() {
+            (FAIL, "no connection".to_string())
+        } else {
+            let kids = self.groups.iter().filter(|g| g.host == i).flat_map(|g| &g.kids);
+            group_state(&kids.map(|r| self.kid_state(r)).collect::<Vec<_>>())
+        };
+        label(&self.hosts[i].name, c, &note)
+    }
+
+    /// The top line: each server of ~/.checkup, or the host when it has
+    /// none or gives no answer.
     fn render_top(&mut self) {
         let mut parts = vec![style::bold(" lookout")];
-        parts.extend((0..self.groups.len()).map(|gi| self.group_label(gi)));
+        for i in 0..self.hosts.len() {
+            let mine: Vec<usize> =
+                (0..self.groups.len()).filter(|&gi| self.groups[gi].host == i && !self.groups[gi].services()).collect();
+            if self.hosts[i].gone.is_some() || mine.is_empty() {
+                parts.push(self.host_label(i));
+            } else {
+                parts.extend(mine.into_iter().map(|gi| self.group_label(gi)));
+            }
+        }
         let note = match self.hosts.iter().map(|h| h.last).min().unwrap_or(0) {
             0 if self.hosts.iter().any(|h| h.gone.is_none()) => "connecting".to_string(),
             0 => String::new(),
             last => format!("updated {}", ago(now() - last)),
         };
         parts.push(style::fg(&note, DIM));
-        parts.push(style::fg("j/k move  t 24 h or 7 days  q quit", DIM));
+        parts.push(style::fg("j/k move  Enter fold  t 24 h or 7 days  q quit", DIM));
         self.top.set_text(&crust::with_version(&parts.join("    "), self.top.w as usize, "lookout", env!("CARGO_PKG_VERSION")));
         self.top.refresh();
     }
@@ -524,8 +688,15 @@ impl App {
         let range = window(self.sel, self.rows.len(), self.list.h as usize);
         let mut lines = Vec::new();
         for r in range {
-            let line = match &self.rows[r] {
-                Row::Group(gi) => format!(" {}", self.group_label(*gi)),
+            let row = &self.rows[r];
+            let arrow = style::fg(if self.is_open(row) { "▾" } else { "▸" }, DIM);
+            let line = match row {
+                Row::Host(i) => format!(" {arrow} {}", self.host_label(*i)),
+                Row::Group(gi) => {
+                    let g = &self.groups[*gi];
+                    let n = if g.services() { style::fg(&format!("  {}", g.kids.len()), DIM) } else { String::new() };
+                    format!("   {arrow} {}{n}", self.group_label(*gi))
+                }
                 Row::Check(h, kind, name) => {
                     let state = self.state(*h, name);
                     let text = match self.last_run(*h, name) {
@@ -533,28 +704,35 @@ impl App {
                         Some(run) if !run.why.is_empty() => run.why.clone(),
                         Some(run) => run.value.map(|v| unit(kind, v)).unwrap_or("running".into()),
                     };
-                    let mut text = fit(&text, w.saturating_sub(19));
-                    if state != State::Fine && state != State::Shaky {
-                        text = style::fg(&text, color(state));
-                    }
-                    let mark = if state == State::Unknown { "○" } else { "●" };
-                    let line = format!("  {} {} {text}", style::fg(mark, color(state)), fit(name, 14));
-                    if r == self.sel {
-                        style::bg(&line, SEL_BG)
-                    } else {
-                        line
-                    }
+                    leaf(state, name, 14, &text, w)
+                }
+                Row::Unit(_, name, st, desc) => {
+                    let state = unit_state(st);
+                    leaf(state, name, 18, if state == State::Fine { desc } else { st }, w)
                 }
             };
-            lines.push(line);
+            let line = fit_ansi(&line, w);
+            lines.push(if r == self.sel { style::bg(&line, SEL_BG) } else { line });
         }
         self.list.set_text(&lines.join("\n"));
         self.list.refresh();
     }
 
     fn render_graph(&mut self) {
-        let Some(Row::Check(h, kind, name)) = self.rows.get(self.sel).cloned() else {
-            self.graph.set_text("");
+        let row = self.rows.get(self.sel).cloned();
+        let Some(Row::Check(h, kind, name)) = row else {
+            self.graph_sig.clear();
+            let text = match row {
+                Some(Row::Unit(h, name, st, desc)) => format!(
+                    "{}  {}\n\n{desc}\n\n{}",
+                    style::bold(&name),
+                    style::fg(&format!("{st} on {}", self.hosts[h].name), color(unit_state(&st))),
+                    style::fg("lookout lists the services when it connects.", DIM)
+                ),
+                Some(r) => style::fg(if self.is_open(&r) { "Enter folds it." } else { "Enter opens it." }, DIM),
+                None => String::new(),
+            };
+            self.graph.set_text(&text);
             self.graph.refresh();
             return;
         };
@@ -648,6 +826,9 @@ impl App {
                 Some("q") | Some("ESC") => break,
                 Some("j") | Some("DOWN") => self.move_sel(1),
                 Some("k") | Some("UP") => self.move_sel(-1),
+                Some("ENTER") | Some(" ") => self.toggle(),
+                Some("h") | Some("LEFT") => self.left(),
+                Some("l") | Some("RIGHT") => self.set_open(true),
                 Some("t") => self.days = if self.days == 1 { 7 } else { 1 },
                 Some("RESIZE") => self.layout(),
                 Some("WAKE") if dirty => {}
@@ -756,6 +937,29 @@ mod tests {
                 Item::Check("proc".into(), "chat".into()),
             ]
         );
+    }
+
+    #[test]
+    fn services_follow_the_checks_and_empty_lists_are_left_out() {
+        let items = parse_list(
+            "## Web\nurl site https://x/ ok\n\n@@ Services\nnginx.service loaded active running A web server\n\
+             ● mail.service loaded failed failed Mail\n@@ User services\n@@ Containers\ndb - - exited postgres, Exited (0)\n",
+        );
+        assert_eq!(
+            items,
+            vec![
+                Item::Head("Web".into()),
+                Item::Check("url".into(), "site".into()),
+                Item::Head("Services".into()),
+                Item::Unit("nginx".into(), "running".into(), "A web server".into()),
+                Item::Unit("mail".into(), "failed".into(), "Mail".into()),
+                Item::Head("Containers".into()),
+                Item::Unit("db".into(), "exited".into(), "postgres, Exited (0)".into()),
+            ]
+        );
+        assert_eq!(unit_state("running"), State::Fine);
+        assert_eq!(unit_state("failed"), State::Failing);
+        assert_eq!(unit_state("exited"), State::Unknown);
     }
 
     #[test]

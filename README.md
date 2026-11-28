@@ -4,7 +4,7 @@
 
 **Your servers at a glance: every check as a status and a graph. Written in Rust.**
 
-![Version](https://img.shields.io/badge/version-0.1.3-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
+![Version](https://img.shields.io/badge/version-0.2.0-blue) ![Rust](https://img.shields.io/badge/language-Rust-f74c00) ![License](https://img.shields.io/badge/license-Unlicense-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Stay Amazing](https://img.shields.io/badge/Stay-Amazing-important)
 
 Server checks as statuses and graphs, in the terminal. Part of the
 [Fe2O3](https://github.com/isene/fe2o3) suite, built on
@@ -21,7 +21,12 @@ every 5 minutes. lookout shows them:
   with its latest number (a page's answer time, the disk's use, a
   certificate's days left);
 - a graph of the chosen check over 24 hours or 7 days;
-- a strip under the graph, red where a run failed.
+- a strip under the graph, red where a run failed;
+- the services that run or have failed on each server (systemd, and
+  Docker containers while Docker runs), in branches that start folded.
+
+The list on the left is a tree: each host, its servers and services,
+and their checks. Any branch folds.
 
 ## Setup
 
@@ -35,7 +40,8 @@ host  laptop  local
 The target `local` reads this machine's own checks, without ssh.
 
 lookout opens one ssh connection per server while it runs. It reads the
-server's `~/.checkup` once and follows its `~/.checkup.log`. In
+server's `~/.checkup` and its list of services once, and follows its
+`~/.checkup.log`. In
 `~/.checkup` a line starting with `## ` starts a server, so one host can
 watch others over the web. A symbol in front shows its kind:
 
@@ -50,14 +56,18 @@ url    site   https://example.org/ Welcome
 
 | Key | Does |
 |-----|------|
-| `j` `k` or arrows | choose a check |
+| `j` `k` or arrows | choose a row |
+| `Enter` or `Space` | fold or open a branch |
+| `h` `l` | fold, or go up a level; open |
 | `t` | 24 hours or 7 days |
 | `q` | quit |
 
 ## Cost
 
-Open, lookout wakes about once every 5 seconds, and ssh sends one
-keep-alive a minute. Closed, nothing runs.
+Open, lookout wakes once a minute and when a server sends a line, and
+ssh sends one keep-alive a minute. The services are listed once per
+connection, so a service that fails later shows after the next
+reconnect. Closed, nothing runs.
 
 ## Build
 

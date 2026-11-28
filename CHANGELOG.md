@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 (2026-11-28)
+
+- Lists each server's services: the systemd ones that run or have
+  failed, the user's own, and Docker containers while Docker runs. They
+  come once per connection, on the same ssh connection as the checks.
+- The list on the left is a tree of hosts, servers, checks and
+  services. Enter or Space folds and opens a branch; h and l do too.
+  The services start folded.
+- Fixed: the README said lookout wakes every 5 seconds; it wakes once a
+  minute and when a server sends a line.
+
 ## 0.1.5 (2026-11-18)
 
 - The version at the bottom right, amber once lookout is rebuilt
