@@ -202,24 +202,32 @@ fn parse_unit(line: &str) -> Option<Item> {
     Some(Item::Unit(name, state, f.collect::<Vec<_>>().join(" ")))
 }
 
+/// The list of the services the server's owner made, which comes first.
+const APPS: &str = "Apps";
+
 /// The ~/.checkup lines that are checks, and the "## " headings. After
-/// them, each "@@ " line starts a list of services; an empty one is left out.
+/// them, each "@@ " line starts a list of services, and "@@ Own" the unit
+/// files made by hand. Services with such a file move to the Apps list;
+/// an empty list is left out.
 fn parse_list(text: &str) -> Vec<Item> {
     let mut out = Vec::new();
-    let mut units = false;
-    let mut head = None;
+    let mut lists: Vec<(String, Vec<Item>)> = Vec::new();
+    let mut own = HashSet::new();
     for line in text.lines() {
         if let Some(h) = line.strip_prefix("@@ ") {
-            units = true;
-            head = Some(h.trim().to_string());
+            lists.push((h.trim().to_string(), Vec::new()));
             continue;
         }
-        if units {
-            if let Some(u) = parse_unit(line) {
-                out.extend(head.take().map(Item::List));
-                out.push(u);
+        match lists.last_mut() {
+            Some((h, _)) if h == "Own" => {
+                own.insert(line.trim().trim_end_matches(".service").to_string());
+                continue;
             }
-            continue;
+            Some((_, units)) => {
+                units.extend(parse_unit(line));
+                continue;
+            }
+            None => {}
         }
         if let Some(h) = line.strip_prefix("## ") {
             out.push(Item::Head(h.trim().to_string()));
@@ -229,6 +237,26 @@ fn parse_list(text: &str) -> Vec<Item> {
         if f.len() >= 3 && ["proc", "url", "disk", "cert", "fresh"].contains(&f[0]) {
             out.push(Item::Check(f[0].to_string(), f[1].to_string()));
         }
+    }
+    // A template's file, "name@.service", makes each "name@x" its own.
+    let mine = |u: &Item| match u {
+        Item::Unit(n, ..) => own.contains(n) || n.split_once('@').is_some_and(|(p, _)| own.contains(&format!("{p}@"))),
+        _ => false,
+    };
+    let mut apps: Vec<Item> = Vec::new();
+    for (_, units) in &mut lists {
+        let (a, rest): (Vec<Item>, Vec<Item>) = units.drain(..).partition(|u| mine(u));
+        apps.extend(a);
+        *units = rest;
+    }
+    apps.sort_by_key(|u| match u {
+        Item::Unit(n, ..) => n.clone(),
+        _ => String::new(),
+    });
+    lists.insert(0, (APPS.to_string(), apps));
+    for (h, units) in lists.into_iter().filter(|(_, u)| !u.is_empty()) {
+        out.push(Item::List(h));
+        out.extend(units);
     }
     out
 }
@@ -370,7 +398,9 @@ fn reader(target: &str, cmd: &str) -> Command {
 }
 
 /// The shell line that prints a server's check list and its services,
-/// then follows its log. Docker is asked only when it runs, so the list
+/// then follows its log. The unit files made by hand mark the owner's own
+/// services (snap makes its files there too, so they are left out).
+/// Docker is asked only when it runs, so the list
 /// never starts it. Ubuntu's own `tail` (uutils) wakes about once a
 /// second while it waits; GNU tail, called `gnutail` there, sleeps until
 /// the file changes. A server with no log (no checks, only services)
@@ -379,6 +409,8 @@ fn follow_cmd() -> String {
     let units = "list-units --type=service --state=running,failed --no-legend --plain 2>/dev/null";
     format!(
         "cat .checkup; echo; \
+         echo '@@ Own'; find /etc/systemd/system .config/systemd/user -maxdepth 1 -type f \
+         -name '*.service' ! -name 'snap.*' -printf '%f\\n' 2>/dev/null; \
          echo '@@ Services'; systemctl {units}; \
          echo '@@ User services'; systemctl --user {units}; \
          echo '@@ Containers'; systemctl is-active -q docker 2>/dev/null && \
@@ -611,13 +643,14 @@ impl App {
     }
 
     /// A branch's name in `flipped`, and whether it starts open: a server
-    /// starts open, a list of services folded.
+    /// and its Apps start open, the other lists of services folded.
     fn fold_key(&self, r: &Row) -> Option<(String, bool)> {
         match r {
             Row::Place(pi) => Some((bare(&self.places[*pi].title), true)),
             Row::Group(gi) => {
                 let pi = self.places.iter().position(|p| p.lists.contains(gi))?;
-                Some((format!("{}\t{}", bare(&self.places[pi].title), self.groups[*gi].title), false))
+                let g = &self.groups[*gi];
+                Some((format!("{}\t{}", bare(&self.places[pi].title), g.title), g.title == APPS))
             }
             _ => None,
         }
@@ -996,14 +1029,20 @@ mod tests {
     #[test]
     fn services_follow_the_checks_and_empty_lists_are_left_out() {
         let items = parse_list(
-            "## Web\nurl site https://x/ ok\n\n@@ Services\nnginx.service loaded active running A web server\n\
-             ● mail.service loaded failed failed Mail\n@@ User services\n@@ Containers\ndb - - exited postgres, Exited (0)\n",
+            "## Web\nurl site https://x/ ok\n\n@@ Own\nshop.service\nowl@.service\n\
+             @@ Services\nnginx.service loaded active running A web server\n\
+             ● mail.service loaded failed failed Mail\nshop.service loaded active running Shop\n\
+             @@ User services\nowl@a.service loaded active running Owl a\n\
+             @@ Containers\ndb - - exited postgres, Exited (0)\n",
         );
         assert_eq!(
             items,
             vec![
                 Item::Head("Web".into()),
                 Item::Check("url".into(), "site".into()),
+                Item::List("Apps".into()),
+                Item::Unit("owl@a".into(), "running".into(), "Owl a".into()),
+                Item::Unit("shop".into(), "running".into(), "Shop".into()),
                 Item::List("Services".into()),
                 Item::Unit("nginx".into(), "running".into(), "A web server".into()),
                 Item::Unit("mail".into(), "failed".into(), "Mail".into()),

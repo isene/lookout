@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.5 (2026-11-28)
+
+- The services you made yourself come first under each server, in an
+  open branch called Apps. lookout knows them by their unit files in
+  `/etc/systemd/system` or `~/.config/systemd/user` (files only, so
+  masks and aliases are left out, and snap's own files too). A template
+  file such as `name@.service` covers each `name@x`.
+
 ## 0.2.4 (2026-11-28)
 
 - The tree starts from the servers, not from the hosts that run the
