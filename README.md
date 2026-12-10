@@ -20,6 +20,9 @@ every 5 minutes. lookout shows them:
 - each check in green, amber (it failed in the last 24 hours) or red,
   with its latest number (a page's answer time, the disk's use, a
   certificate's days left);
+- the chosen server's facts in the top line: CPUs, memory, disk size
+  and use, system, time since boot, traffic in and out since boot, and
+  the kernel (and the link speed, where the network card tells it);
 - a graph of the chosen check over 24 hours or 7 days;
 - a strip under the graph, red where a run failed;
 - the services that run or have failed on each server (systemd, and
@@ -80,9 +83,10 @@ url    site   https://example.org/ Welcome
 ## Cost
 
 Open, lookout wakes once a minute and when a server sends a line, and
-ssh sends one keep-alive a minute. The services are listed once per
-connection, so a service that fails later shows after the next
-reconnect. Closed, nothing runs.
+ssh sends one keep-alive a minute. The services and the facts are read
+once per connection, so a service that fails later shows after the next
+reconnect. The time since boot keeps counting; the traffic and the disk
+use stay as they were at the connection. Closed, nothing runs.
 
 ## Build
 

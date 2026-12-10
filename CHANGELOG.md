@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (2026-12-10)
+
+- The top line shows the chosen server's facts: CPUs, memory, disk
+  size and use, system, time since boot, traffic in and out since boot,
+  and the kernel. They are read once per connection, mostly from /proc
+  and /sys. On a narrow screen the last facts drop off first.
+- The other servers left the top line, since the tree shows each in the
+  same colour.
+
 ## 0.2.9 (2026-11-28)
 
 - Any check named after an app is gold, not only a process check: a

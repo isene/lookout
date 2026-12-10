@@ -65,6 +65,8 @@ enum Item {
     List(String),
     /// name, state (running, failed, exited), description
     Unit(String, String, String),
+    /// A fact about the host, such as ("cpus", "4"), for the top line.
+    Fact(String, String),
 }
 
 /// Each check of one run: name, number, what is wrong.
@@ -242,8 +244,8 @@ fn kind_of(list: &str, name: &str) -> (&'static str, u8) {
 const APPS: &str = "Apps";
 
 /// The ~/.checkup lines that are checks, and the "## " headings. After
-/// them, each "@@ " line starts a list of services, and "@@ Own" the unit
-/// files made by hand. Services with such a file move to the Apps list;
+/// them, each "@@ " line starts a list of services, "@@ Facts" the host's
+/// facts, and "@@ Own" the unit files made by hand. Services with such a file move to the Apps list;
 /// an empty list is left out.
 fn parse_list(text: &str) -> Vec<Item> {
     let mut out = Vec::new();
@@ -257,6 +259,18 @@ fn parse_list(text: &str) -> Vec<Item> {
         match lists.last_mut() {
             Some((h, _)) if h == "Own" => {
                 own.insert(line.trim().trim_end_matches(".service").to_string());
+                continue;
+            }
+            Some((h, _)) if h == "Facts" => {
+                match line.trim().split_once(' ') {
+                    // The time since boot becomes the time of boot, so it stays true.
+                    Some(("up", v)) => {
+                        let up = v.parse::<f64>().unwrap_or(0.0) as i64;
+                        out.push(Item::Fact("boot".into(), (now() - up).to_string()));
+                    }
+                    Some((k, v)) => out.push(Item::Fact(k.into(), v.trim().into())),
+                    None => {}
+                }
                 continue;
             }
             Some((_, units)) => {
@@ -316,14 +330,78 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-/// "4 min ago", "3 h ago", "2 d ago".
-fn ago(secs: i64) -> String {
+/// "4 min", "3 h", "2 d".
+fn span(secs: i64) -> String {
     match secs.max(0) {
-        s if s < 90 => "just now".into(),
-        s if s < 5400 => format!("{} min ago", (s + 30) / 60),
-        s if s < 2 * 86400 => format!("{} h ago", (s + 1800) / 3600),
-        s => format!("{} d ago", (s + 43200) / 86400),
+        s if s < 5400 => format!("{} min", (s + 30) / 60),
+        s if s < 2 * 86400 => format!("{} h", (s + 1800) / 3600),
+        s => format!("{} d", (s + 43200) / 86400),
     }
+}
+
+/// "just now", "4 min ago", "3 h ago", "2 d ago".
+fn ago(secs: i64) -> String {
+    if secs < 90 {
+        return "just now".into();
+    }
+    format!("{} ago", span(secs))
+}
+
+/// Bytes as "512 MB", "1.9 GB" or "24 GB".
+fn size(bytes: f64) -> String {
+    let names = ["B", "kB", "MB", "GB", "TB", "PB"];
+    let (mut v, mut i) = (bytes, 0);
+    while v >= 1024.0 && i < names.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if v < 10.0 && i > 0 {
+        format!("{v:.1} {}", names[i])
+    } else {
+        format!("{v:.0} {}", names[i])
+    }
+}
+
+/// A host's facts for the top line, the most wanted first, so a narrow
+/// line loses the least.
+fn facts_of(items: &[Item]) -> Vec<String> {
+    let get = |k: &str| {
+        items.iter().find_map(|it| match it {
+            Item::Fact(f, v) if f == k && !v.is_empty() => Some(v.as_str()),
+            _ => None,
+        })
+    };
+    let num = |s: &str| s.parse::<f64>().ok();
+    let mut out = Vec::new();
+    if let Some(n) = get("cpus").and_then(|v| v.parse::<u32>().ok()) {
+        out.push(format!("{n} CPU{}", if n == 1 { "" } else { "s" }));
+    }
+    if let Some(kb) = get("ram").and_then(num) {
+        out.push(format!("{} RAM", size(kb * 1024.0)));
+    }
+    if let Some((kb, used)) = get("disk").and_then(|v| v.split_once(' ')).and_then(|(k, u)| Some((num(k)?, u))) {
+        out.push(format!("{} disk, {used} used", size(kb * 1024.0)));
+    }
+    if let Some(os) = get("os") {
+        out.push(os.to_string());
+    }
+    if let Some(boot) = get("boot").and_then(|v| v.parse::<i64>().ok()) {
+        out.push(format!("up {}", span(now() - boot)));
+    }
+    // The link speed in Mbit/s (-1 where the card does not tell), then
+    // the bytes in and out since boot.
+    if let Some(&[speed, rx, tx]) = get("net").map(|v| v.split_whitespace().filter_map(num).collect::<Vec<_>>()).as_deref() {
+        let link = match speed {
+            s if s >= 1000.0 => format!("{} Gbit/s link, ", s / 1000.0),
+            s if s > 0.0 => format!("{s} Mbit/s link, "),
+            _ => String::new(),
+        };
+        out.push(format!("{link}{} in, {} out since boot", size(rx), size(tx)));
+    }
+    if let Some(k) = get("kernel") {
+        out.push(format!("kernel {}", k.trim_end_matches("-generic")));
+    }
+    out
 }
 
 fn unit(kind: &str, v: f64) -> String {
@@ -437,8 +515,9 @@ fn reader(target: &str, cmd: &str) -> Command {
     c
 }
 
-/// The shell line that prints a server's check list and its services,
-/// then follows its log. The unit files made by hand mark the owner's own
+/// The shell line that prints a server's check list, its facts (all read
+/// from /proc and /sys but the CPU count, the disk and the system name)
+/// and its services, then follows its log. The unit files made by hand mark the owner's own
 /// services (snap makes its files there too, so they are left out).
 /// Docker is asked only when it runs, so the list
 /// never starts it. Ubuntu's own `tail` (uutils) wakes about once a
@@ -449,6 +528,15 @@ fn follow_cmd() -> String {
     let units = "list-units --type=service --state=running,failed --no-legend --plain 2>/dev/null";
     format!(
         "cat .checkup; echo; \
+         echo '@@ Facts'; {{ echo \"cpus $(nproc)\"; \
+         while read -r k v _; do [ \"$k\" = MemTotal: ] && echo \"ram $v\" && break; done < /proc/meminfo; \
+         df -kP / | {{ read -r _; read -r _ s _ _ p _; echo \"disk $s $p\"; }}; \
+         (. /etc/os-release; echo \"os $PRETTY_NAME\"); \
+         read -r k < /proc/sys/kernel/osrelease; echo \"kernel $k\"; \
+         read -r u _ < /proc/uptime; echo \"up $u\"; \
+         while read -r i d _; do [ \"$d\" = 00000000 ] && break; done < /proc/net/route; \
+         read -r s < /sys/class/net/$i/speed; read -r rx < /sys/class/net/$i/statistics/rx_bytes; \
+         read -r tx < /sys/class/net/$i/statistics/tx_bytes; echo \"net ${{s:--1}} $rx $tx\"; }} 2>/dev/null; \
          echo '@@ Own'; find /etc/systemd/system .config/systemd/user -maxdepth 1 -type f \
          -name '*.service' ! -name 'snap.*' -printf '%f\\n' 2>/dev/null; \
          echo '@@ Services'; systemctl {units}; \
@@ -653,6 +741,7 @@ impl App {
                             g.kids.push(Row::Unit(i, n.clone(), st.clone(), d.clone(), kind));
                         }
                     }
+                    Item::Fact(..) => {}
                 }
             }
         }
@@ -775,10 +864,25 @@ impl App {
         label(&p.title, c, &note)
     }
 
-    /// The top line: each server in its colour, and when the checks last came.
+    /// The server of the chosen row: the nearest server row above it.
+    fn chosen_place(&self) -> Option<usize> {
+        self.rows.get(..=self.sel)?.iter().rev().find_map(|r| match r {
+            Row::Place(pi) => Some(*pi),
+            _ => None,
+        })
+    }
+
+    /// The top line: the chosen server in its colour, its facts, and when
+    /// the checks last came. Facts drop off the end until the line fits.
     fn render_top(&mut self) {
-        let mut parts = vec![style::bold(" lookout")];
-        parts.extend((0..self.places.len()).map(|pi| self.place_label(pi)));
+        let mut head = vec![style::bold(" lookout")];
+        let mut facts = Vec::new();
+        if let Some(pi) = self.chosen_place() {
+            head.push(self.place_label(pi));
+            if let Some(h) = self.places[pi].host {
+                facts = facts_of(&self.hosts[h].items);
+            }
+        }
         // A host with only services never sends a run, so it has no say.
         let checked = self.hosts.iter().filter(|h| h.items.iter().any(|it| matches!(it, Item::Check(..))));
         let note = if self.hosts.iter().any(|h| h.items.is_empty() && h.gone.is_none()) {
@@ -790,8 +894,20 @@ impl App {
                 None => String::new(),
             }
         };
-        parts.push(style::fg(&note, DIM));
-        self.top.say(&parts.join("    "));
+        let w = self.top.w as usize;
+        loop {
+            let mut parts = head.clone();
+            if !facts.is_empty() {
+                parts.push(facts.join(&style::fg(" · ", DIM)));
+            }
+            parts.push(style::fg(&note, DIM));
+            let line = parts.join("    ");
+            if facts.is_empty() || crust::strip_ansi(&line).chars().count() <= w {
+                self.top.say(&line);
+                break;
+            }
+            facts.pop();
+        }
         let keys = " j/k:Move  PgUp/PgDn/Home/End:Jump  Enter/←/→:Fold  t:24h/7d  q:Quit";
         self.foot.say(&crust::with_version(&style::fg(keys, DIM), self.foot.w as usize, "lookout", env!("CARGO_PKG_VERSION")));
     }
@@ -1040,6 +1156,7 @@ mod tests {
         let with = run();
         std::fs::remove_dir_all(&d).unwrap();
         assert!(without.ends_with("sleep\n"));
+        assert!(without.contains("@@ Facts\ncpus "));
         assert!(with.ends_with("gnutail\n"));
     }
 
@@ -1193,6 +1310,31 @@ mod tests {
         assert_eq!(group_state(&[Fine, Failing, Failing]), (WARN, "2 down".into()));
         assert_eq!(group_state(&[Failing, Unknown]), (FAIL, "down".into()));
         assert_eq!(group_state(&[Unknown]), (DIM, String::new()));
+    }
+
+    #[test]
+    fn the_facts_read_as_a_short_line() {
+        let items = parse_list(
+            "@@ Facts\ncpus 4\nram 2018724\ndisk 25624980 74%\nos Ubuntu 20.04.6 LTS\n\
+             kernel 5.4.0-241-generic\nup 100.5\nnet -1 12391293452 17484269206\n\
+             @@ Services\nnginx.service loaded active running Web\n",
+        );
+        assert!(matches!(&items[0], Item::Fact(k, v) if k == "cpus" && v == "4"));
+        assert!(matches!(items.last(), Some(Item::Unit(..))));
+        assert_eq!(
+            facts_of(&items),
+            [
+                "4 CPUs",
+                "1.9 GB RAM",
+                "24 GB disk, 74% used",
+                "Ubuntu 20.04.6 LTS",
+                "up 2 min",
+                "12 GB in, 16 GB out since boot",
+                "kernel 5.4.0-241",
+            ]
+        );
+        let one = parse_list("@@ Facts\ncpus 1\nnet 1000 536870912 0\nos \n");
+        assert_eq!(facts_of(&one), ["1 CPU", "1 Gbit/s link, 512 MB in, 0 B out since boot"]);
     }
 
     #[test]
