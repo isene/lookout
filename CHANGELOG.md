@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 (2026-12-10)
+
+- A server's name in `~/.lookoutrc` may have spaces, so a host can be
+  named like a `## ` heading with two words (`host Passion Fruits pf`)
+  and its facts and services join that heading's checks.
+
 ## 0.3.0 (2026-12-10)
 
 - The top line shows the chosen server's facts: CPUs, memory, disk

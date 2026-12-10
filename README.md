@@ -50,7 +50,8 @@ host  laptop  local
 ```
 
 The target `local` reads this machine's own checks, without ssh. A
-server with no `~/.checkup` shows only its services.
+server with no `~/.checkup` shows only its services. A name may have
+spaces (`host  Passion Fruits  pf`), since the target is the last word.
 
 lookout opens one ssh connection per server while it runs. It reads the
 server's `~/.checkup` and its list of services once, and follows its

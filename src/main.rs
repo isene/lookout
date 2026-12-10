@@ -21,7 +21,8 @@ Usage: lookout
 
 ~/.lookoutrc names the servers, one per line:
     host  <name>  <ssh target>
-The target \"local\" reads this machine's own checks, without ssh.
+The name may have spaces; the target is the last word. The target
+\"local\" reads this machine's own checks, without ssh.
 
 Each server runs fleet's server/checkup.py from cron. lookout reads its
 ~/.checkup and follows its ~/.checkup.log over ssh while it is open.
@@ -1088,12 +1089,13 @@ fn l_chars(text: &str, b: usize) -> usize {
     crust::strip_ansi(&first[..b]).chars().count() + 1
 }
 
-/// The servers in ~/.lookoutrc: "host <name> <ssh target>" lines.
+/// The servers in ~/.lookoutrc: "host <name> <ssh target>" lines. The
+/// target is the last word, so a name may have spaces, as a heading has.
 fn servers(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            (f.len() == 3 && f[0] == "host").then(|| (f[1].to_string(), f[2].to_string()))
+            (f.len() >= 3 && f[0] == "host").then(|| (f[1..f.len() - 1].join(" "), f[f.len() - 1].to_string()))
         })
         .collect()
 }
@@ -1340,6 +1342,7 @@ mod tests {
     #[test]
     fn rc_lines_name_the_servers() {
         assert_eq!(servers("# x\nhost web me@1.2.3.4\nhost bad\n"), vec![("web".into(), "me@1.2.3.4".into())]);
+        assert_eq!(servers("host Passion Fruits pf\n"), vec![("Passion Fruits".into(), "pf".into())]);
     }
 
     #[test]
