@@ -12,23 +12,23 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.target }}
+    name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         include:
-          - target: x86_64-unknown-linux-musl
+          - name: linux-x86_64
             os: ubuntu-latest
-            artifact: lookout-linux-x86_64
-          - target: aarch64-unknown-linux-musl
+            targets: x86_64-unknown-linux-musl
+          - name: linux-aarch64
             os: ubuntu-latest
-            artifact: lookout-linux-aarch64
-          - target: x86_64-apple-darwin
+            targets: aarch64-unknown-linux-musl
+          # Both Mac binaries come from one Mac machine. GitHub is often
+          # short of them, and a second Mac job could wait 15 minutes and
+          # be cancelled, which stopped the whole release.
+          - name: macos
             os: macos-latest
-            artifact: lookout-macos-x86_64
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            artifact: lookout-macos-aarch64
+            targets: x86_64-apple-darwin,aarch64-apple-darwin
 
     steps:
       - name: Find the release to build
@@ -61,10 +61,10 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - name: Install cross-compilation tools
-        if: matrix.target == 'aarch64-unknown-linux-musl'
+        if: matrix.targets == 'aarch64-unknown-linux-musl'
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
@@ -72,21 +72,26 @@ jobs:
           echo "CC_aarch64_unknown_linux_musl=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
           echo "CFLAGS_aarch64_unknown_linux_musl=-U_FORTIFY_SOURCE" >> $GITHUB_ENV
 
-      - name: Build
+      - name: Build and package
         working-directory: lookout
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Package
-        working-directory: lookout
+        shell: bash
+        env:
+          TARGETS: ${{ matrix.targets }}
         run: |
-          cp target/${{ matrix.target }}/release/lookout ../${{ matrix.artifact }}
-          chmod +x ../${{ matrix.artifact }}
+          # x86_64-apple-darwin becomes lookout-macos-x86_64, and so on.
+          for t in ${TARGETS//,/ }; do
+            cargo build --release --target "$t"
+            case $t in *linux*) os=linux ;; *) os=macos ;; esac
+            out=../lookout-$os-${t%%-*}
+            cp "target/$t/release/lookout" "$out"
+            chmod +x "$out"
+          done
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          name: lookout-${{ matrix.name }}
+          path: lookout-*
 
   release:
     name: Create Release
